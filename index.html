@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Night Shift</title>
+<meta name="description" content="A small simulation of an online store at 3am: orders arrive, webhooks fire, things go wrong, and the system quietly fixes them before morning.">
+<style>
+  :root {
+    --ink: #070a1c;
+    --panel: #10152f;
+    --line: #262d57;
+    --text: #e8e6f0;
+    --dim: #9a9fc4;
+    --amber: #ffc86b;
+    --teal: #6fe3d0;
+    --pink: #f59ac0;
+    --warn: #ff7a59;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--ink); color: var(--text); }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.5; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 18px 40px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin-bottom: 14px; }
+  h1 { font-family: Georgia, "Times New Roman", serif; font-style: italic; font-weight: 400; font-size: clamp(30px, 5vw, 44px); margin: 0; letter-spacing: .01em; }
+  .sub { margin: 0; color: var(--dim); font-size: 16px; }
+  .sub b { color: var(--amber); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stage { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #0b1026; }
+  svg { display: block; width: 100%; height: auto; }
+  .controls { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
+  button { font: inherit; font-size: 13px; color: var(--text); background: rgba(16,21,47,.8); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; cursor: pointer; }
+  button:hover, button:focus-visible { border-color: var(--amber); outline: none; }
+  button[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
+
+  .node rect { fill: #141a3a; stroke: rgba(255,200,107,.45); stroke-width: 1.5; transition: fill .35s, stroke .35s; }
+  .node text { fill: var(--text); font-size: 15px; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+  .node.small text { font-size: 13px; fill: var(--dim); }
+  .node.hit rect { fill: #2a3160; stroke: var(--amber); }
+  .node.bad rect { fill: #4a2030; stroke: var(--warn); }
+  .wire { fill: none; stroke: rgba(154,159,196,.28); stroke-width: 1.5; stroke-dasharray: 3 7; }
+  .wire.retry { stroke: rgba(255,122,89,.3); }
+  .wirelabel { fill: rgba(154,159,196,.7); font-size: 12px; text-anchor: middle; font-style: italic; }
+  .packet { cursor: pointer; }
+  .packet .ring { fill: none; stroke: #fff; stroke-width: 2; opacity: 0; }
+  .packet.sel .ring { opacity: 1; }
+  .star { fill: #fff; animation: tw 4s ease-in-out infinite; }
+  @keyframes tw { 0%,100% { opacity: .25; } 50% { opacity: .95; } }
+  .zzz { fill: var(--dim); font-size: 13px; font-style: italic; animation: zz 5s ease-in-out infinite; }
+  @keyframes zz { 0% { opacity: 0; transform: translate(0,0); } 30% { opacity: .9; } 100% { opacity: 0; transform: translate(10px,-26px); } }
+  @media (prefers-reduced-motion: reduce) { .star, .zzz { animation: none; } }
+
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 14px 0; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .stat .n { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .stat .l { font-size: 12.5px; color: var(--dim); }
+  .panels { display: grid; grid-template-columns: 1.25fr 1fr; gap: 10px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-height: 280px; }
+  .panel h2 { font-size: 12.5px; text-transform: uppercase; letter-spacing: .09em; color: var(--dim); margin: 0 0 8px; font-weight: 600; }
+  #log { height: 250px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+  .ln { display: flex; gap: 10px; padding: 3px 6px; border-radius: 5px; cursor: pointer; }
+  .ln:hover { background: rgba(255,255,255,.05); }
+  .ln.sel { background: rgba(255,200,107,.1); }
+  .ln .t { color: var(--dim); flex: none; }
+  .ln .id { flex: none; }
+  .ln.warn .m { color: var(--warn); }
+  .ln.ok .m { color: #b9f0c9; }
+  #detail .empty { color: var(--dim); font-size: 14.5px; }
+  #detail h3 { margin: 0; font-size: 19px; font-weight: 600; }
+  .badge { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); margin-left: 8px; vertical-align: middle; }
+  .badge.ok { color: #b9f0c9; border-color: #3d6b4c; }
+  .badge.note { color: var(--amber); border-color: #7a6030; }
+  #detail .meta { color: var(--dim); font-size: 13.5px; margin: 2px 0 8px; }
+  #detail ul.items { margin: 0 0 10px; padding: 0; list-style: none; font-size: 13.5px; }
+  #detail ul.items code { color: var(--dim); font-size: 12px; }
+  #detail ol { margin: 0; padding: 0; list-style: none; font-size: 13.5px; border-left: 1px solid var(--line); }
+  #detail ol li { position: relative; padding: 0 0 7px 14px; }
+  #detail ol li::before { content: ""; position: absolute; left: -4px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+  #detail ol li.warn::before { background: var(--warn); }
+  #detail ol li.ok::before { background: #7fd89b; }
+  #detail ol li span { color: var(--dim); font-variant-numeric: tabular-nums; margin-right: 6px; }
+
+  #morning { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(7,10,28,.35); padding: 16px; }
+  #morning[hidden] { display: none; }
+  .card { background: rgba(16,21,47,.94); border: 1px solid var(--amber); border-radius: 14px; padding: 22px 26px; max-width: 430px; text-align: center; }
+  .card h2 { font-family: Georgia, serif; font-style: italic; font-weight: 400; font-size: 28px; margin: 0 0 6px; }
+  .card p { margin: 6px 0; color: var(--text); font-size: 15px; }
+  .card p.q { color: var(--dim); }
+  .card button { margin-top: 12px; font-size: 14px; padding: 7px 16px; border-color: var(--amber); color: var(--amber); }
+
+  footer { margin-top: 22px; color: var(--dim); font-size: 13.5px; }
+  footer a { color: var(--amber); }
+  @media (max-width: 760px) {
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .panels { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>The Night Shift</h1>
+    <p class="sub">It's <b id="clock">3:00 am</b>. The shop is closed. The orders keep coming.</p>
+  </header>
+
+  <div class="stage">
+    <svg id="scene" viewBox="0 0 1200 600" role="img" aria-label="Orders travelling from three sales channels through webhooks, a queue and a sync worker into a CRM, inventory and fulfillment, at night."></svg>
+    <div class="controls">
+      <button id="pause" aria-pressed="false">Pause</button>
+      <button id="fast" aria-pressed="false">Fast forward</button>
+    </div>
+    <div id="morning" hidden>
+      <div class="card">
+        <h2>Good morning.</h2>
+        <div id="summary"></div>
+        <button id="again">Run another night</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="stats" aria-live="off">
+    <div class="stat"><div class="n" id="s-in">0</div><div class="l">orders came in</div></div>
+    <div class="stat"><div class="n" id="s-ok">0</div><div class="l">synced everywhere</div></div>
+    <div class="stat"><div class="n" id="s-retry">0</div><div class="l">hiccups fixed unattended</div></div>
+    <div class="stat"><div class="n" id="s-dupe">0</div><div class="l">duplicates ignored</div></div>
+    <div class="stat"><div class="n" id="s-note">0</div><div class="l">notes left for morning</div></div>
+  </div>
+
+  <div class="panels">
+    <div class="panel">
+      <h2>What just happened</h2>
+      <div id="log"></div>
+    </div>
+    <div class="panel" id="detail">
+      <h2>Follow one order</h2>
+      <div id="detail-body"><p class="empty">Click any moving order, or any line in the log, to follow it from checkout to the packing slip.</p></div>
+    </div>
+  </div>
+
+  <footer>
+    A small simulation of what integration software does all night: receive, queue, retry, de-duplicate, and only wake a human when it has to.
+    A <a href="https://wpappdev.com">wpAppDev</a> side project, built with Claude.
+  </footer>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var NS = 'http://www.w3.org/2000/svg';
+  var svg = document.getElementById('scene');
+  function el(name, attrs, parent) {
+    var e = document.createElementNS(NS, name);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+  function int(a, b) { return Math.floor(rnd(a, b + 1)); }
+  function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+  /* ---------- the cast ---------- */
+  var N = {
+    wholesale: { x: 120, y: 150, label: 'Wholesale', color: '#ffc86b' },
+    store:     { x: 120, y: 270, label: 'Storefront', color: '#6fe3d0' },
+    market:    { x: 120, y: 390, label: 'Marketplace', color: '#f59ac0' },
+    hook:      { x: 380, y: 270, label: 'Webhooks' },
+    queue:     { x: 600, y: 270, label: 'Queue' },
+    worker:    { x: 830, y: 270, label: 'Sync worker' },
+    crm:       { x: 1080, y: 150, label: 'CRM' },
+    inv:       { x: 1080, y: 270, label: 'Inventory' },
+    ful:       { x: 1080, y: 390, label: 'Fulfillment' },
+    map:       { x: 830, y: 425, label: 'SKU map', small: true },
+    note:      { x: 600, y: 425, label: 'Notes for morning', small: true }
+  };
+  var RETRY_CTRL = { x: 715, y: 95 };
+  var CATALOG = [
+    { sku: 'SOAP-LAV', alias: 'LAV-SOAP-12', name: 'Lavender soap', price: 7 },
+    { sku: 'CNDL-FIG', alias: 'FIG-CANDLE', name: 'Fig candle', price: 18 },
+    { sku: 'TEA-MINT', alias: 'MINT-TEA-TIN', name: 'Mint tea tin', price: 11 },
+    { sku: 'MUG-SPKL', alias: 'SPECKLE-MUG', name: 'Speckled mug', price: 22 },
+    { sku: 'TOTE-NAT', alias: 'TOTE-NATURAL', name: 'Canvas tote', price: 14 },
+    { sku: 'HNY-WLD', alias: 'WILD-HONEY-8OZ', name: 'Wildflower honey', price: 12 },
+    { sku: 'NOTE-A5', alias: 'A5-NOTEBOOK', name: 'A5 notebook', price: 9 }
+  ];
+  var RETIRED = { sku: 'TEA-CHAI-OLD', name: 'Chai tea tin (retired)', price: 11 };
+  var PLACES = ['Portland', 'Asheville', 'Tulsa', 'Duluth', 'Santa Fe', 'Burlington', 'Boise', 'Savannah', 'Madison', 'Tucson', 'Leeds', 'Halifax'];
+  var SRC = {
+    wholesale: { weight: 0.2, lines: [2, 4], qty: [12, 48], mult: 0.5, who: 'A shop in ' },
+    store:     { weight: 0.5, lines: [1, 3], qty: [1, 3], mult: 1, who: 'A customer in ' },
+    market:    { weight: 0.3, lines: [1, 2], qty: [1, 2], mult: 1, who: 'A buyer in ' }
+  };
+
+  /* ---------- static scene ---------- */
+  var defs = el('defs', {}, svg);
+  var g1 = el('linearGradient', { id: 'night', x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+  el('stop', { offset: '0', 'stop-color': '#080b20' }, g1);
+  el('stop', { offset: '1', 'stop-color': '#1b2152' }, g1);
+  var g2 = el('linearGradient', { id: 'dawn', x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+  el('stop', { offset: '0', 'stop-color': '#2d3f73' }, g2);
+  el('stop', { offset: '.62', 'stop-color': '#b9788c' }, g2);
+  el('stop', { offset: '1', 'stop-color': '#f4b26a' }, g2);
+
+  el('rect', { width: 1200, height: 600, fill: 'url(#night)' }, svg);
+  var dawnRect = el('rect', { width: 1200, height: 600, fill: 'url(#dawn)', opacity: 0 }, svg);
+  var stars = el('g', {}, svg);
+  for (var i = 0; i < 110; i++) {
+    var s = el('circle', { class: 'star', cx: rnd(0, 1200).toFixed(1), cy: rnd(0, 480).toFixed(1), r: rnd(0.5, 1.5).toFixed(2) }, stars);
+    s.style.animationDelay = (-rnd(0, 4)).toFixed(2) + 's';
+    s.style.animationDuration = rnd(3, 7).toFixed(2) + 's';
+  }
+  var moon = el('circle', { cx: 940, cy: 62, r: 24, fill: '#f4efd8', opacity: 0.92 }, svg);
+
+  el('path', { d: 'M0 540 Q 200 490 420 530 T 820 520 T 1200 500 V600 H0Z', fill: '#0a0e25' }, svg);
+  el('path', { d: 'M0 570 Q 300 525 600 560 T 1200 545 V600 H0Z', fill: '#060818' }, svg);
+  var house = el('g', { transform: 'translate(1010,492)' }, svg);
+  el('rect', { x: 0, y: 14, width: 44, height: 30, fill: '#060818' }, house);
+  el('path', { d: 'M-6 16 L22 -6 L50 16 Z', fill: '#060818' }, house);
+  var win = el('rect', { x: 26, y: 22, width: 10, height: 10, fill: '#141a3a' }, house);
+  var zz = el('g', {}, house);
+  [0, 1.6, 3.2].forEach(function (d, k) {
+    var z = el('text', { class: 'zzz', x: 44 + k * 3, y: 6 }, zz);
+    z.textContent = 'z';
+    z.style.animationDelay = d + 's';
+  });
+
+  function ctrl(a, b, bend) {
+    var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    var dx = b.x - a.x, dy = b.y - a.y, len = Math.sqrt(dx * dx + dy * dy) || 1;
+    return { x: mx - dy / len * bend, y: my + dx / len * bend };
+  }
+  var wires = el('g', {}, svg);
+  function wire(a, b, bend, cls, c) {
+    c = c || ctrl(a, b, bend || 0);
+    el('path', { class: 'wire' + (cls ? ' ' + cls : ''), d: 'M' + a.x + ' ' + a.y + ' Q' + c.x + ' ' + c.y + ' ' + b.x + ' ' + b.y }, wires);
+  }
+  ['wholesale', 'store', 'market'].forEach(function (k) { wire(N[k], N.hook); });
+  wire(N.hook, N.queue); wire(N.queue, N.worker);
+  ['crm', 'inv', 'ful'].forEach(function (k) { wire(N.worker, N[k]); });
+  wire(N.worker, N.queue, 0, 'retry', RETRY_CTRL);
+  wire(N.worker, N.map); wire(N.map, N.note);
+  var rl = el('text', { class: 'wirelabel', x: 715, y: 168 }, wires);
+  rl.textContent = 'wait, then try again';
+
+  var nodeEls = {};
+  var nodeLayer = el('g', {}, svg);
+  Object.keys(N).forEach(function (k) {
+    var n = N[k], w = n.small ? 150 : 124, h = n.small ? 36 : 46;
+    var g = el('g', { class: 'node' + (n.small ? ' small' : ''), transform: 'translate(' + n.x + ',' + n.y + ')' }, nodeLayer);
+    var r = el('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 10 }, g);
+    if (n.color) r.style.stroke = n.color;
+    el('text', {}, g).textContent = n.label;
+    nodeEls[k] = g;
+  });
+  function blink(k, bad) {
+    var g = nodeEls[k], c = bad ? 'bad' : 'hit';
+    g.classList.add(c);
+    setTimeout(function () { g.classList.remove(c); }, bad ? 700 : 320);
+  }
+  var packetLayer = el('g', {}, svg);
+
+  /* ---------- simulation state ---------- */
+  var START_MIN = 180, LAST_ORDER_MIN = 378, MORNING_MIN = 390;
+  var S;
+  var paused = false, speed = 1, selected = null;
+  var logEl = document.getElementById('log');
+  var detailBody = document.getElementById('detail-body');
+  var EMPTY_DETAIL = detailBody.innerHTML;
+
+  function reset() {
+    packetLayer.textContent = '';
+    logEl.textContent = '';
+    detailBody.innerHTML = EMPTY_DETAIL;
+    selected = null;
+    S = {
+      t: 0, nextSpawn: 1.2, nextId: 1041, timers: [], movers: [], orders: {},
+      queue: [], busy: false, active: 0, morning: false,
+      stats: { in: 0, ok: 0, retry: 0, dupe: 0, note: 0 }
+    };
+    document.getElementById('morning').hidden = true;
+    win.setAttribute('fill', '#141a3a');
+    zz.style.display = '';
+    paint();
+  }
+  function clockMin() { return START_MIN + S.t; }
+  function clockStr() {
+    var m = Math.floor(clockMin()), h = Math.floor(m / 60) % 24, mm = m % 60;
+    return ((h + 11) % 12 + 1) + ':' + (mm < 10 ? '0' : '') + mm;
+  }
+  function after(sec, fn) { S.timers.push({ at: S.t + sec, fn: fn }); }
+
+  /* movement along a quadratic curve */
+  function go(m, to, dur, cb, c) {
+    var a = { x: m.x, y: m.y };
+    c = c || ctrl(a, to, 0);
+    m.mv = { a: a, b: { x: to.x, y: to.y }, c: c, p: 0, dur: dur, cb: cb };
+    if (S.movers.indexOf(m) < 0) S.movers.push(m);
+  }
+  function place(m) { m.g.setAttribute('transform', 'translate(' + m.x.toFixed(1) + ',' + m.y.toFixed(1) + ')'); }
+  function dot(x, y, color, r, clickable) {
+    var g = el('g', { class: clickable ? 'packet' : '' }, packetLayer);
+    el('circle', { r: r * 2.3, fill: color, opacity: 0.18 }, g);
+    el('circle', { r: r, fill: color }, g);
+    if (clickable) {
+      el('circle', { class: 'ring', r: r + 5 }, g);
+      el('circle', { r: 18, fill: 'transparent' }, g);
+    }
+    var m = { x: x, y: y, g: g, mv: null };
+    place(m);
+    return m;
+  }
+  function remove(m) {
+    var i = S.movers.indexOf(m);
+    if (i >= 0) S.movers.splice(i, 1);
+    if (m.g.parentNode) m.g.parentNode.removeChild(m.g);
+  }
+
+  /* ---------- log + detail ---------- */
+  function say(o, text, kind) {
+    var time = clockStr();
+    o.steps.push({ time: time, text: text, kind: kind || '' });
+    var ln = document.createElement('div');
+    ln.className = 'ln' + (kind ? ' ' + kind : '') + (selected === o ? ' sel' : '');
+    ln.dataset.id = o.id;
+    ln.innerHTML = '<span class="t">' + time + '</span><span class="id" style="color:' + N[o.src].color + '">#' + o.id + '</span><span class="m"></span>';
+    ln.lastChild.textContent = text;
+    logEl.insertBefore(ln, logEl.firstChild);
+    while (logEl.childNodes.length > 80) logEl.removeChild(logEl.lastChild);
+    if (selected === o) renderDetail();
+  }
+  logEl.addEventListener('click', function (e) {
+    var ln = e.target.closest ? e.target.closest('.ln') : null;
+    if (ln && S.orders[ln.dataset.id]) select(S.orders[ln.dataset.id]);
+  });
+  function select(o) {
+    if (selected && selected.m) selected.m.g.classList.remove('sel');
+    selected = o;
+    if (o.m) o.m.g.classList.add('sel');
+    Array.prototype.forEach.call(logEl.childNodes, function (ln) {
+      ln.classList.toggle('sel', ln.dataset.id === String(o.id));
+    });
+    renderDetail();
+  }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function renderDetail() {
+    var o = selected;
+    if (!o) return;
+    var badge = o.status === 'done' ? '<span class="badge ok">synced</span>'
+      : o.status === 'noted' ? '<span class="badge note">synced, with a note</span>'
+      : '<span class="badge">in flight</span>';
+    var h = '<h3>Order #' + o.id + badge + '</h3>';
+    h += '<p class="meta">' + esc(N[o.src].label) + ' · ' + esc(o.who) + ' · $' + o.total.toFixed(2) + '</p>';
+    h += '<ul class="items">' + o.lines.map(function (l) {
+      return '<li>' + l.qty + ' × ' + esc(l.name) + ' <code>' + esc(l.sent) + '</code></li>';
+    }).join('') + '</ul><ol>';
+    h += o.steps.map(function (s) {
+      return '<li class="' + s.kind + '"><span>' + s.time + '</span>' + esc(s.text) + '</li>';
+    }).join('') + '</ol>';
+    detailBody.innerHTML = h;
+  }
+
+  /* ---------- an order's life ---------- */
+  function makeOrder() {
+    var r = Math.random(), src = r < SRC.wholesale.weight ? 'wholesale' : r < SRC.wholesale.weight + SRC.store.weight ? 'store' : 'market';
+    var cfg = SRC[src], pool = CATALOG.slice(), lines = [], total = 0;
+    var n = int(cfg.lines[0], cfg.lines[1]);
+    for (var i = 0; i < n; i++) {
+      var p = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
+      var qty = int(cfg.qty[0], cfg.qty[1]);
+      lines.push({ sku: p.sku, sent: p.sku, alias: p.alias, name: p.name, qty: qty });
+      total += qty * p.price * cfg.mult;
+    }
+    var plan = [], h = Math.random();
+    if (h < 0.13) plan.push('rate');
+    else if (h < 0.17) { plan.push('rate'); plan.push('rate'); }
+    else if (h < 0.23) plan.push('timeout');
+    else if (h < 0.32) { plan.push('sku'); lines[0].sent = lines[0].alias; }
+    else if (h < 0.345) {
+      plan.push('unknown');
+      var q = int(cfg.qty[0], cfg.qty[1]);
+      lines.push({ sku: RETIRED.sku, sent: RETIRED.sku, name: RETIRED.name, qty: q, retired: true });
+      total += q * RETIRED.price * cfg.mult;
+    }
+    var o = {
+      id: S.nextId++, src: src, who: cfg.who + pick(PLACES), lines: lines, total: total,
+      plan: plan, tries: 0, steps: [], status: 'flight', dupe: Math.random() < 0.08, m: null
+    };
+    S.orders[o.id] = o;
+    return o;
+  }
+  function units(o) { return o.lines.reduce(function (a, l) { return a + (l.retired ? 0 : l.qty); }, 0); }
+
+  function spawn() {
+    var o = makeOrder(), a = N[o.src];
+    S.stats.in++; S.active++;
+    o.m = dot(a.x + 62, a.y, a.color, 7, true);
+    o.m.g.addEventListener('click', function () { select(o); });
+    blink(o.src);
+    say(o, 'New order placed. ' + N[o.src].label + ' sends a webhook.');
+    go(o.m, { x: N.hook.x - 62, y: N.hook.y }, 1.5, function () { atHook(o); });
+    if (o.dupe) after(0.55, function () {
+      var gm = dot(a.x + 62, a.y, a.color, 5, false);
+      gm.g.setAttribute('opacity', 0.55);
+      go(gm, { x: N.hook.x - 62, y: N.hook.y }, 1.5, function () {
+        blink('hook', true);
+        S.stats.dupe++;
+        say(o, N[o.src].label + ' delivered the same webhook twice. Second copy recognised and ignored.', 'warn');
+        remove(gm);
+      });
+    });
+  }
+  function atHook(o) {
+    blink('hook');
+    say(o, 'Webhook received, signature checked, order put in the queue.');
+    enqueue(o);
+  }
+  function slot(i) { return { x: N.queue.x - 45 + (i % 6) * 18, y: N.queue.y - 40 - Math.floor(i / 6) * 18 }; }
+  function enqueue(o) {
+    S.queue.push(o);
+    go(o.m, slot(S.queue.length - 1), 0.7, function () {
+      var i = S.queue.indexOf(o);
+      if (i > 0) go(o.m, slot(i), 0.15, pump); else pump();
+    });
+  }
+  function pump() {
+    if (S.busy || !S.queue.length) return;
+    var o = S.queue[0];
+    if (o.m.mv) return;               /* still arriving at its slot */
+    S.queue.shift();
+    S.busy = true;
+    S.queue.forEach(function (q, i) { if (!q.m.mv) go(q.m, slot(i), 0.25, pump); });
+    go(o.m, { x: N.worker.x - 62, y: N.worker.y }, 0.55, function () { work(o); });
+  }
+  function freeWorker() { S.busy = false; pump(); }
+
+  function work(o) {
+    blink('worker');
+    after(0.7, function () {
+      var h = o.plan.shift();
+      if (h === 'rate' || h === 'timeout') {
+        o.tries++;
+        var wait = 2 * o.tries;
+        var who = h === 'rate' ? 'crm' : 'inv';
+        blink(who, true);
+        say(o, h === 'rate'
+          ? 'The CRM says "too many requests". Backing off, will try again shortly.'
+          : 'Inventory took too long to answer. Stepping aside, will try again shortly.', 'warn');
+        go(o.m, slot(Math.min(S.queue.length, 5)), 1.3 + wait * 0.45, function () {
+          S.stats.retry++;
+          say(o, 'Back in the queue for attempt ' + (o.tries + 1) + '.');
+          S.queue.push(o);
+          go(o.m, slot(S.queue.length - 1), 0.2, pump);
+        }, RETRY_CTRL);
+        freeWorker();
+      } else if (h === 'sku') {
+        var l = o.lines[0];
+        say(o, 'The channel calls it "' + l.sent + '". The catalog has no such SKU. Checking the map.', 'warn');
+        go(o.m, { x: N.map.x, y: N.map.y - 28 }, 0.6, function () {
+          blink('map');
+          after(0.6, function () {
+            S.stats.retry++;
+            say(o, 'Found it: "' + l.sent + '" is "' + l.sku + '". Carrying on.');
+            go(o.m, { x: N.worker.x - 62, y: N.worker.y }, 0.6, function () { work(o); });
+          });
+        });
+      } else if (h === 'unknown') {
+        var bad = o.lines[o.lines.length - 1];
+        say(o, '"' + bad.sku + '" was retired and maps to nothing. This one needs a person.', 'warn');
+        blink('map', true);
+        var nm = dot(o.m.x, o.m.y, '#ffffff', 4, false);
+        go(nm, { x: N.note.x + 60, y: N.note.y - 24 }, 1.3, function () {
+          blink('note');
+          S.stats.note++;
+          remove(nm);
+        }, { x: 760, y: 400 });
+        o.noted = true;
+        say(o, 'Rest of the order goes ahead. A note is waiting for the morning.');
+        work(o);
+      } else {
+        finish(o);
+      }
+    });
+  }
+  function finish(o) {
+    var a = { x: o.m.x, y: o.m.y }, color = N[o.src].color, left = 3;
+    ['crm', 'inv', 'ful'].forEach(function (k) {
+      var p = dot(a.x, a.y, color, 4, false);
+      go(p, { x: N[k].x - 62, y: N[k].y }, 0.7, function () {
+        blink(k);
+        remove(p);
+        if (--left === 0) {
+          o.status = o.noted ? 'noted' : 'done';
+          S.stats.ok++; S.active--;
+          say(o, 'Synced: deal in the CRM, stock down by ' + units(o) + ', packing slip queued.', 'ok');
+        }
+      });
+    });
+    var wasSel = selected === o;
+    remove(o.m);
+    o.m = null;
+    if (wasSel) renderDetail();
+    freeWorker();
+  }
+
+  /* ---------- morning ---------- */
+  function morning() {
+    S.morning = true;
+    win.setAttribute('fill', '#ffd98a');
+    zz.style.display = 'none';
+    var st = S.stats, h = '';
+    h += '<p><b>' + st.in + '</b> orders came in overnight. <b>' + st.ok + '</b> are in the CRM, off the stock count and ready to pack.</p>';
+    h += '<p class="q">' + st.retry + ' hiccup' + (st.retry === 1 ? '' : 's') + ' fixed unattended, ' + st.dupe + ' duplicate' + (st.dupe === 1 ? '' : 's') + ' ignored.</p>';
+    h += '<p>' + (st.note ? (st.note === 1 ? 'One note is' : st.note + ' notes are') + ' waiting for you.' : 'Nothing needs you.') + ' Nobody was woken up.</p>';
+    document.getElementById('summary').innerHTML = h;
+    document.getElementById('morning').hidden = false;
+  }
+
+  /* ---------- loop ---------- */
+  function paint() {
+    document.getElementById('clock').textContent = clockStr() + ' am';
+    var st = S.stats;
+    document.getElementById('s-in').textContent = st.in;
+    document.getElementById('s-ok').textContent = st.ok;
+    document.getElementById('s-retry').textContent = st.retry;
+    document.getElementById('s-dupe').textContent = st.dupe;
+    document.getElementById('s-note').textContent = st.note;
+    var d = clamp((clockMin() - 325) / 65, 0, 1);
+    dawnRect.setAttribute('opacity', d.toFixed(3));
+    stars.setAttribute('opacity', (1 - d).toFixed(3));
+    moon.setAttribute('opacity', (0.92 - d * 0.6).toFixed(3));
+    moon.setAttribute('cx', (940 + S.t * 0.25).toFixed(1));
+    moon.setAttribute('cy', (62 + S.t * 0.05).toFixed(1));
+  }
+  function ease(p) { return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; }
+  function step(dt) {
+    if (S.morning) return;
+    S.t += dt;
+    if (clockMin() < LAST_ORDER_MIN && S.t >= S.nextSpawn) {
+      spawn();
+      S.nextSpawn = S.t + clamp(-Math.log(1 - Math.random()) * 4.3, 1.1, 11);
+    }
+    var due = S.timers.filter(function (x) { return x.at <= S.t; });
+    S.timers = S.timers.filter(function (x) { return x.at > S.t; });
+    due.forEach(function (x) { x.fn(); });
+    S.movers.slice().forEach(function (m) {
+      var v = m.mv;
+      if (!v) return;
+      v.p = Math.min(1, v.p + dt / v.dur);
+      var e = ease(v.p), u = 1 - e;
+      m.x = u * u * v.a.x + 2 * u * e * v.c.x + e * e * v.b.x;
+      m.y = u * u * v.a.y + 2 * u * e * v.c.y + e * e * v.b.y;
+      place(m);
+      if (v.p >= 1) { m.mv = null; if (v.cb) v.cb(); }
+    });
+    if (clockMin() >= MORNING_MIN && S.active === 0) {
+      S.t = Math.max(S.t, MORNING_MIN - START_MIN);
+      paint();
+      morning();
+      return;
+    }
+    if (clockMin() >= MORNING_MIN) S.t = MORNING_MIN - START_MIN;  /* hold the clock while the last orders land */
+    paint();
+  }
+  var last = null;
+  function frame(now) {
+    if (last !== null && !paused) {
+      var dt = Math.min(0.1, (now - last) / 1000) * speed;
+      var parts = Math.ceil(dt / 0.05);
+      for (var i = 0; i < parts; i++) step(dt / parts);
+    }
+    last = now;
+    requestAnimationFrame(frame);
+  }
+
+  document.getElementById('pause').addEventListener('click', function () {
+    paused = !paused;
+    this.setAttribute('aria-pressed', paused);
+    this.textContent = paused ? 'Resume' : 'Pause';
+  });
+  document.getElementById('fast').addEventListener('click', function () {
+    speed = speed === 1 ? 5 : 1;
+    this.setAttribute('aria-pressed', speed !== 1);
+  });
+  document.getElementById('again').addEventListener('click', reset);
+
+  window.__nightShift = { step: step, state: function () { return S; }, reset: reset };
+  reset();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
